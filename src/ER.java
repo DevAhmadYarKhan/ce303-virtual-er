@@ -1,0 +1,277 @@
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+/** Owns the patient journeys and makes all admission decisions in arrival order. */
+public final class ER {
+    enum Stage { AWAITING_TRIAGE, TRIAGING, LIMBO, INVESTIGATING, COMPLETE }
+
+    static final class Visit {
+        final long id;
+        final Patient patient;
+        final long arrived;
+        Stage stage;
+        long since;
+        long limboNanos;
+        Condition.Outcome outcome;
+
+        Visit(long id, Patient patient, long now) {
+            this.id = id;
+            this.patient = patient;
+            arrived = now;
+        }
+    }
+
+    private static final class Wing {
+        final int capacity;
+        final ArrayDeque<Visit> waiting = new ArrayDeque<>();
+        int occupied;
+
+        Wing(int capacity) {
+            this.capacity = capacity;
+        }
+    }
+
+    private final Map<Long, Visit> visits = new LinkedHashMap<>();
+    private final Map<Patient.Identity, Long> active = new HashMap<>();
+    private final Map<Condition.Wing, Wing> wings = new EnumMap<>(Condition.Wing.class);
+    private final List<String> events = new ArrayList<>();
+    private final ScheduledExecutorService doctors = Executors.newScheduledThreadPool(15);
+    private final ServerSocket listener;
+    private long nextId = 1;
+    private boolean triageConnected;
+    private boolean triageDone;
+    private boolean closing;
+
+    private ER(ServerSocket listener) {
+        this.listener = listener;
+        wings.put(Condition.Wing.MAJORS, new Wing(5));
+        wings.put(Condition.Wing.MINORS, new Wing(10));
+    }
+
+    public static void main(String[] args) {
+        try (ServerSocket listener = Wire.listen(Wire.ER_PORT)) {
+            new ER(listener).serve();
+        } catch (IOException error) {
+            System.err.println("ER: " + error.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private void serve() throws IOException {
+        System.out.println("ER listening on port " + Wire.ER_PORT);
+        try (ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor()) {
+            while (true) {
+                try {
+                    Socket socket = listener.accept();
+                    clients.submit(() -> handle(socket));
+                } catch (SocketException error) {
+                    if (!listener.isClosed()) {
+                        throw error;
+                    }
+                    break;
+                }
+            }
+        } finally {
+            doctors.shutdownNow();
+        }
+        printReport();
+    }
+
+    private void handle(Socket socket) {
+        try (socket; Wire wire = new Wire(socket)) {
+            socket.setSoTimeout(3000);
+            String[] request = wire.receive();
+            if (request == null) {
+                return;
+            }
+            if (request.length == 1 && request[0].equals("TRIAGE")) {
+                serveTriage(socket, wire);
+            } else {
+                reply(wire, request, false);
+            }
+        } catch (IOException error) {
+            System.err.println("ER connection: " + error.getMessage());
+        }
+    }
+
+    private void serveTriage(Socket socket, Wire wire) throws IOException {
+        synchronized (this) {
+            if (triageConnected || closing) {
+                wire.send("ERROR\tER already has a Triage session or is closing");
+                return;
+            }
+            triageConnected = true;
+        }
+
+        try {
+            socket.setSoTimeout(0);
+            wire.send("OK");
+            String[] request;
+            while ((request = wire.receive()) != null) {
+                if (reply(wire, request, true).equals("OK") && request[0].equals("DONE")) {
+                    return;
+                }
+            }
+        } finally {
+            synchronized (this) {
+                if (!triageDone) {
+                    System.err.println("ER: Triage disconnected before sending DONE");
+                    closing = true;
+                    listener.close();
+                }
+            }
+        }
+    }
+
+    private String reply(Wire wire, String[] request, boolean fromTriage) throws IOException {
+        String response;
+        try {
+            response = process(request, fromTriage);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            response = "ERROR\t" + error.getMessage().replaceAll("\\p{Cntrl}", " ");
+        }
+        wire.send(response);
+        return response;
+    }
+
+    /** The same lock orders both arrival routes and the final shutdown decision. */
+    private synchronized String process(String[] request, boolean fromTriage) {
+        if (closing) {
+            throw new IllegalStateException("ER is closed");
+        }
+
+        if (!fromTriage) {
+            if (request[0].equals("AMBULANCE")) {
+                return register(Wire.patient(request), false);
+            }
+            throw new IllegalArgumentException("Expected an ambulance request");
+        }
+
+        long now = System.nanoTime();
+        switch (request[0]) {
+            case "REGISTER":
+                return register(Wire.patient(request), true);
+            case "START":
+                transition(requireVisit(Wire.id(request), Stage.AWAITING_TRIAGE), Stage.TRIAGING, now);
+                break;
+            case "HANDOFF":
+                admitToWing(requireVisit(Wire.id(request), Stage.TRIAGING), now);
+                break;
+            case "DONE":
+                Wire.requireFields(request, 1);
+                if (visits.values().stream().anyMatch(visit ->
+                        visit.stage == Stage.AWAITING_TRIAGE || visit.stage == Stage.TRIAGING)) {
+                    throw new IllegalStateException("Triage still has pending patients");
+                }
+                triageDone = true;
+                closeIfFinished();
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown Triage command");
+        }
+        return "OK";
+    }
+
+    private String register(Patient patient, boolean fromTriage) {
+        if (active.containsKey(patient.identity())) {
+            return "DUPLICATE";
+        }
+
+        long now = System.nanoTime();
+        Visit visit = new Visit(nextId++, patient, now);
+        visits.put(visit.id, visit);
+        active.put(patient.identity(), visit.id);
+        if (fromTriage) {
+            transition(visit, Stage.AWAITING_TRIAGE, now);
+        } else {
+            admitToWing(visit, now);
+        }
+        return "ACCEPTED\t" + visit.id;
+    }
+
+    private Visit requireVisit(long id, Stage expected) {
+        Visit visit = visits.get(id);
+        if (visit == null || visit.stage != expected) {
+            throw new IllegalArgumentException("Patient " + id + " is not in " + expected);
+        }
+        return visit;
+    }
+
+    private void admitToWing(Visit visit, long now) {
+        Wing wing = wings.get(visit.patient.condition().wing);
+        if (wing.occupied == wing.capacity) {
+            wing.waiting.addLast(visit);
+            transition(visit, Stage.LIMBO, now);
+        } else {
+            startInvestigation(visit, wing, now);
+        }
+    }
+
+    private void startInvestigation(Visit visit, Wing wing, long now) {
+        if (visit.stage == Stage.LIMBO) {
+            visit.limboNanos = now - visit.since;
+        }
+        wing.occupied++;
+        transition(visit, Stage.INVESTIGATING, now);
+        int duration = visit.patient.condition().seconds(ThreadLocalRandom.current());
+        doctors.schedule(() -> complete(visit, wing), duration, TimeUnit.SECONDS);
+    }
+
+    private synchronized void complete(Visit visit, Wing wing) {
+        if (closing) {
+            return;
+        }
+        long now = System.nanoTime();
+        visit.outcome = visit.patient.condition().outcome(ThreadLocalRandom.current());
+        transition(visit, Stage.COMPLETE, now);
+        active.remove(visit.patient.identity());
+        wing.occupied--;
+
+        // Give the free cubicle to the oldest waiting patient before another arrival can take it.
+        Visit next = wing.waiting.pollFirst();
+        if (next != null) {
+            startInvestigation(next, wing, now);
+        }
+        closeIfFinished();
+    }
+
+    private void transition(Visit visit, Stage stage, long now) {
+        visit.stage = stage;
+        visit.since = now;
+        events.add("%s #%d %s %s t=%.3fs%s".formatted(Instant.now(), visit.id,
+                visit.patient.condition().wing, stage, (now - visit.arrived) / 1e9,
+                visit.outcome == null ? "" : " " + visit.outcome.label));
+    }
+
+    private void closeIfFinished() {
+        if (triageDone && active.isEmpty()) {
+            closing = true;
+            try {
+                listener.close();
+            } catch (IOException error) {
+                System.err.println("ER could not close its listener: " + error.getMessage());
+            }
+        }
+    }
+
+    private synchronized void printReport() {
+        events.forEach(System.out::println);
+        System.out.println("Completed visits: " + visits.values().stream()
+                .filter(visit -> visit.stage == Stage.COMPLETE).count());
+    }
+}
