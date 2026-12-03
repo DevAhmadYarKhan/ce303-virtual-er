@@ -74,7 +74,11 @@ public final class ER {
 
     private void serve() throws IOException {
         System.out.println("ER listening on port " + Wire.ER_PORT);
-        try (ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor()) {
+        Dashboard dashboard = new Dashboard();
+        try (ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor();
+                ScheduledExecutorService display = Executors.newSingleThreadScheduledExecutor()) {
+            display.scheduleAtFixedRate(() -> dashboard.render(snapshot(), false), 0, 1,
+                    TimeUnit.SECONDS);
             while (true) {
                 try {
                     Socket socket = listener.accept();
@@ -89,6 +93,7 @@ public final class ER {
         } finally {
             doctors.shutdownNow();
         }
+        dashboard.render(snapshot(), true);
         printReport();
     }
 
@@ -269,9 +274,38 @@ public final class ER {
         }
     }
 
+    /** Copy rows under the lock so terminal writes never hold up an admission. */
+    private synchronized List<Dashboard.Row> snapshot() {
+        long now = System.nanoTime();
+        return visits.values().stream().map(visit -> {
+            long end = visit.stage == Stage.COMPLETE ? visit.since : now;
+            return new Dashboard.Row(visit.id, visit.patient, visit.stage,
+                    TimeUnit.NANOSECONDS.toSeconds(end - visit.since),
+                    TimeUnit.NANOSECONDS.toSeconds(end - visit.arrived), visit.outcome);
+        }).toList();
+    }
+
     private synchronized void printReport() {
+        System.out.println("\nEvent log");
         events.forEach(System.out::println);
-        System.out.println("Completed visits: " + visits.values().stream()
-                .filter(visit -> visit.stage == Stage.COMPLETE).count());
+
+        System.out.println(triageDone && active.isEmpty()
+                ? "\nER closed normally" : "\nER closed before all visits could finish");
+        System.out.println("Patients seen: " + visits.size());
+        System.out.println("Completed visits: " + (visits.size() - active.size()));
+        for (Condition.Wing wing : Condition.Wing.values()) {
+            List<Visit> wingVisits = visits.values().stream()
+                    .filter(visit -> visit.patient.condition().wing == wing).toList();
+            var average = wingVisits.stream().filter(visit -> visit.stage == Stage.COMPLETE)
+                    .mapToDouble(visit -> (visit.since - visit.arrived) / 1e9).average();
+            String mean = average.isPresent() ? "%.2f min".formatted(average.getAsDouble()) : "n/a";
+            System.out.printf("%s: %d seen, mean journey %s%n", wing, wingVisits.size(), mean);
+        }
+        long now = System.nanoTime();
+        long incidents = visits.values().stream()
+                .filter(visit -> visit.limboNanos > 0 || visit.stage == Stage.LIMBO).count();
+        double totalLimbo = visits.values().stream().mapToDouble(visit ->
+                (visit.stage == Stage.LIMBO ? now - visit.since : visit.limboNanos) / 1e9).sum();
+        System.out.printf("Limbo incidents: %d%nTotal limbo time: %.2f min%n", incidents, totalLimbo);
     }
 }
