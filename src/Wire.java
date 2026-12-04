@@ -11,7 +11,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
-/** One UTF-8 line per request and reply, with tabs between fields. */
+/** One line of UTF 8 text per request and reply, with tabs between fields. */
 final class Wire implements Closeable {
     static final int ER_PORT = 53030;
     static final int TRIAGE_PORT = 53031;
@@ -70,6 +70,7 @@ final class Wire implements Closeable {
         }
     }
 
+    /** A newline ends the message. Tabs separate fields, including any empty fields. */
     String[] receive() throws IOException {
         String line = input.readLine();
         return line == null ? null : line.split("\t", -1);
@@ -78,6 +79,7 @@ final class Wire implements Closeable {
     void send(String line) throws IOException {
         output.write(line);
         output.newLine();
+        // The peer may already be waiting for this line before it can send a reply.
         output.flush();
     }
 

@@ -1,8 +1,9 @@
 import java.io.IOException;
 
-/** Sends one pre-triaged patient directly to ER. */
+/** Sends one pretriaged patient directly to ER. */
 public final class Ambulance {
     public static void main(String[] args) {
+        // Check the arguments before connecting so invalid bookings work without a running ER.
         Patient patient;
         try {
             if (args.length != 3) {
@@ -15,6 +16,7 @@ public final class Ambulance {
             System.exit(2);
             return;
         }
+        // Each ambulance process sends one booking and closes its connection after the reply.
         try (Wire er = Wire.connect(Wire.ER_PORT)) {
             String reply = er.request(Wire.patientRequest("AMBULANCE", patient));
             System.out.printf("%s: %s%n", patient.name(), reply.replace('\t', ' '));

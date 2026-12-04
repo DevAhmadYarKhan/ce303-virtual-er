@@ -20,6 +20,7 @@ public final class Reception {
                     ? Files.readAllLines(Path.of(args[0]), StandardCharsets.UTF_8) : null;
             try (Wire triage = Wire.connect(Wire.TRIAGE_PORT)) {
                 System.out.println("Reception connected to Triage");
+                // Register terminal input as it arrives, since the user may leave the stream open.
                 if (fileRows == null) {
                     try (BufferedReader input = new BufferedReader(
                             new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
@@ -42,6 +43,7 @@ public final class Reception {
         }
     }
 
+    /** Report a malformed record by line number and let intake continue with the next one. */
     private static void registerPatient(String line, int lineNumber, Wire triage) throws IOException {
         Patient patient;
         try {

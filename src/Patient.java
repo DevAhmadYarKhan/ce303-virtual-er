@@ -9,6 +9,7 @@ record Patient(String name, LocalDate birthDate, Condition condition) {
     private static final Pattern ROW = Pattern.compile(
             "\\s*" + FIELD + "\\s*,\\s*" + FIELD + "\\s*,\\s*" + FIELD + "\\s*");
 
+    /** Identify a person across arrival routes independently of the ID assigned to each visit. */
     record Identity(String name, LocalDate birthDate) {}
 
     Identity identity() {
@@ -30,6 +31,7 @@ record Patient(String name, LocalDate birthDate, Condition condition) {
         }
     }
 
+    /** Read the three quoted fields, including escaped quotes inside a field. */
     static Patient fromCsv(String line) {
         Matcher match = ROW.matcher(line);
         if (!match.matches()) {

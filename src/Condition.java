@@ -44,10 +44,12 @@ enum Condition {
         throw new IllegalArgumentException("Unknown condition: " + label);
     }
 
+    /** Use the exact duration when both bounds agree, or sample with both endpoints included. */
     int seconds(RandomGenerator random) {
         return minimum == maximum ? minimum : random.nextInt(minimum, maximum + 1);
     }
 
+    /** Compare one draw against the cumulative cutoffs. Any remaining share is admission. */
     Outcome outcome(RandomGenerator random) {
         int draw = random.nextInt(100);
         if (draw < discharge) {

@@ -2,6 +2,7 @@ import java.util.List;
 
 /** Formats one immutable snapshot as a terminal table. */
 final class Dashboard {
+    /** Copy the values needed for a refresh so rendering can proceed while ER state changes. */
     record Row(long id, Patient patient, ER.Stage stage, long stageTime, long journeyTime,
             Condition.Outcome outcome) {}
 
@@ -40,6 +41,7 @@ final class Dashboard {
         System.out.flush();
     }
 
+    /** Keep patient details visible and fill only the column for the current stage. */
     private static String[] cells(Row row) {
         Patient patient = row.patient();
         String details = "#%d %s | %s | %s".formatted(row.id(), patient.name(), patient.birthDate(),

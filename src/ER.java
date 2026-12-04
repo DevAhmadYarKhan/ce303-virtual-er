@@ -46,6 +46,7 @@ public final class ER {
         }
     }
 
+    // Retain completed visits for the dashboard and use a separate index for active identities.
     private final Map<Long, Visit> visits = new LinkedHashMap<>();
     private final Map<Patient.Identity, Long> active = new HashMap<>();
     private final Map<Condition.Wing, Wing> wings = new EnumMap<>(Condition.Wing.class);
@@ -217,6 +218,7 @@ public final class ER {
         return visit;
     }
 
+    /** Both arrival routes enter the same queue when their assigned wing is full. */
     private void admitToWing(Visit visit, long now) {
         Wing wing = wings.get(visit.patient.condition().wing);
         if (wing.occupied == wing.capacity) {
@@ -234,6 +236,7 @@ public final class ER {
         wing.occupied++;
         transition(visit, Stage.INVESTIGATING, now);
         int duration = visit.patient.condition().seconds(ThreadLocalRandom.current());
+        // Schedule completion so the socket handler can return while investigation continues.
         doctors.schedule(() -> complete(visit, wing), duration, TimeUnit.SECONDS);
     }
 
@@ -263,6 +266,7 @@ public final class ER {
                 visit.outcome == null ? "" : " " + visit.outcome.label));
     }
 
+    /** Keep accepting ambulances until triage is finished and every active visit has ended. */
     private void closeIfFinished() {
         if (triageDone && active.isEmpty()) {
             closing = true;
@@ -285,6 +289,7 @@ public final class ER {
         }).toList();
     }
 
+    /** Calculate journey averages from completed visits and sum each patient's limbo time. */
     private synchronized void printReport() {
         System.out.println("\nEvent log");
         events.forEach(System.out::println);

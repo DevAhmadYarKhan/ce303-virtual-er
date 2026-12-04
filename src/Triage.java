@@ -24,6 +24,7 @@ public final class Triage {
         }
     }
 
+    /** Keep the intake connection open until queued assessments and handoffs finish. */
     private static void runShift(Wire reception, Wire er) throws IOException {
         AtomicReference<IOException> failure = new AtomicReference<>();
         try (ExecutorService nurses = Executors.newFixedThreadPool(3)) {
@@ -62,6 +63,7 @@ public final class Triage {
                 continue;
             }
 
+            // Register first so ER can display the patient while they wait for a nurse.
             String reply = er.request(Wire.patientRequest("REGISTER", patient));
             if (reply.startsWith("ACCEPTED\t")) {
                 long id = Long.parseLong(reply.substring(9));
@@ -80,6 +82,7 @@ public final class Triage {
         try {
             er.request("START\t" + id);
             int duration = ThreadLocalRandom.current().nextInt(5, 16);
+            // The request has returned and released the socket lock, so other nurses can use it.
             TimeUnit.SECONDS.sleep(duration);
             er.request("HANDOFF\t" + id);
         } catch (InterruptedException error) {
