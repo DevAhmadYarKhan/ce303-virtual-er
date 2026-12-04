@@ -1,20 +1,26 @@
 # Virtual ER
 
-Virtual ER simulates a hospital emergency department. Reception registers walk-in
-patients, three nurses perform triage, and ambulance arrivals go straight to the
-appropriate wing. ER shows the progress of every visit in a live terminal table.
+Virtual ER is a Java simulation of a hospital emergency department. Walk-in
+patients register at Reception and wait for one of three triage nurses, while
+ambulance patients go directly to the wing that handles their complaint. The ER
+dashboard follows both routes from registration to the final outcome, including
+any time spent waiting for a cubicle.
 
 ## Compile and run
 
-From the project directory, use JDK 21 or later. No dependencies are required.
+You only need JDK 21 or later to run the simulation. Open a terminal in the
+project directory and compile the Java files into an `out` directory, which
+each process will use when it starts.
 
 ```sh
 mkdir -p out
 javac -d out src/*.java
 ```
 
-Run each of these commands in a separate terminal, in the order shown. Wait for
-each server to print its startup message before starting the next process.
+Run the next three commands in separate terminals, all from the project
+directory. Start ER first and wait for its dashboard to appear, then start
+Triage and wait for its listening message before launching Reception. A wide
+terminal makes it easier to see all six dashboard columns at once.
 
 ```sh
 java -cp out ER
@@ -22,12 +28,19 @@ java -cp out Triage
 java -cp out Reception demo/patients.csv
 ```
 
-Use a wide terminal for ER so all six columns fit. At one real second per
-simulated minute, the demo takes several minutes to drain.
+The demo file starts with 12 head injuries and follows them with 16 ankle
+sprains. You should see patients waiting for a nurse first, then patients
+entering limbo as the five Majors cubicles and ten Minors cubicles fill up.
+The dashboard shows both the time in the current stage and the total time
+since registration. One real second represents one simulated minute, so
+allow several minutes for the last patients to finish.
 
-With Reception running, use another terminal to send some ambulance arrivals.
-The final command tries to book someone already registered by Reception. Run it
-soon after the intake messages appear to see the duplicate response.
+Once Reception starts reporting accepted visits, use a fourth terminal to send
+the ambulance arrivals below. The first three commands register new patients,
+who can take a free cubicle while walk-in patients are still in triage. The
+last command uses the name and birth date of the first patient in the demo
+file, so it should return `DUPLICATE` if you run it while that visit is active,
+even though the complaint is different.
 
 ```sh
 java -cp out Ambulance "Blake Road" 1992-01-01 "Head Injury"
@@ -36,52 +49,58 @@ java -cp out Ambulance "Kerry Road" 1992-01-03 "Fever"
 java -cp out Ambulance "Avery Example" 1990-01-01 "Fever"
 ```
 
-The demo file contains 12 head injuries followed by 16 ankle sprains. Watch for
-patients waiting for a nurse, then for both Majors and Minors to use limbo. An
-ambulance patient may take a free cubicle before a walk-in completes triage.
-Once a patient joins a wing's queue, each subsequent arrival waits behind them.
-
-For interactive intake, start a fresh ER and Triage, then run Reception without
-a filename. Enter one patient per line and use Ctrl+D on Linux or macOS to
-signal EOF. On Windows, use Ctrl+Z followed by Enter.
+To enter patients by hand, start a fresh ER and Triage and run
+`java -cp out Reception` without a filename. Enter one patient per line, with
+the name, date of birth and complaint in double quotes. Reception reports
+invalid lines and continues, so you can enter a corrected record on the next
+line. The supported complaints are `Chest Pain`, `Head Injury`, `Ankle Sprain`
+and `Fever`.
 
 ```text
 "John Smith", "2001-10-13", "Head Injury"
 "Riley Jones", "1997-02-20", "Ankle Sprain"
 ```
 
-The four supported complaints are `Chest Pain`, `Head Injury`, `Ankle Sprain`,
-and `Fever`. Reception reports invalid lines and continues. At EOF, Triage
-finishes its queued assessments and then tells ER it has finished. ER accepts
-ambulances until Triage has finished and every accepted visit has an outcome.
-The final dashboard is followed by transition logs and summary statistics.
+When you have finished typing, send EOF with Ctrl+D on Linux or macOS, or
+Ctrl+Z followed by Enter on Windows. Triage finishes the assessments already
+in its queue before telling ER that there are no more walk-in patients to
+hand over. Ambulances can still arrive while ER finishes the remaining visits.
+Once the last visit has an outcome, ER prints the final dashboard, followed
+by the transition log and a summary of patient counts, mean journey times
+and time spent in limbo.
 
 ## Architecture
 
-- **Reception** has one intake thread. It reads UTF-8 CSV from a file or standard
-  input and waits for a reply to each registration.
-- **Triage** has one intake thread and a fixed pool of three nurses. The pool
-  queues work after registration, so waiting patients appear in the ER
-  dashboard even while all nurses are busy. The nurses share a persistent socket
-  to ER. A synchronized request method holds the connection through a complete
-  write, flush, and read, keeping replies paired with their requests. Nurses
-  spend their simulated assessment time outside that method.
-- **Ambulance** opens a short-lived connection for one patient. Both arrival
-  routes share ER's active identity index, so matching full names and birth
-  dates identify duplicates during an active visit.
-- **ER** accepts connections on its main thread, uses virtual threads for socket
-  handling, and schedules the end of each investigation on a worker pool. A
-  single lock guards the visit map, identity index, wing queues, and closure
-  decision. Each wing uses an `ArrayDeque` for FIFO admission. Completion
-  releases a cubicle and assigns it to the oldest waiting patient in the same
-  critical section. A separate thread renders immutable dashboard snapshots once
-  a second.
+Reception reads UTF-8 input and waits for a reply to each registration.
+Triage forwards the registration to ER before putting the assessment in its
+work queue, which is why a patient can appear on the dashboard even when all
+three nurses are busy. The nurses share one persistent connection to ER, so
+each request holds the connection through the write, flush and read. Once
+ER has acknowledged the start of an assessment, the nurse releases the
+connection and spends the simulated assessment time independently of the
+other nurses.
+
+An Ambulance process opens a connection for one booking. Since both arrival
+routes register patients with ER, it can check the same index of active names
+and birth dates before issuing a visit ID. Once a visit has ended, a patient
+with the same details can register again and receive a new ID.
+
+ER accepts connections on its main thread, uses virtual threads to handle
+those connections, and schedules investigation completions on a worker pool.
+A single lock protects the visit records, the active patient index, both wing
+queues and the decision to close. Each wing uses an `ArrayDeque`, with arrivals
+added at the back and the oldest waiting patient taken from the front when a
+cubicle is released. The dashboard takes a snapshot under the same lock once
+a second and renders it after releasing the lock, so terminal output can
+continue without holding up admissions.
 
 ### Socket protocol
 
-Triage listens on loopback TCP port `53031` and ER on `53030`. The protocol
-uses UTF-8 lines with tab-separated fields. A patient payload contains a name,
-birth date, and condition. Commands are case-sensitive.
+Triage listens on loopback TCP port `53031` and ER listens on `53030`. The
+programs exchange newline-terminated UTF-8 messages with tab-separated fields.
+Commands are case-sensitive, and each patient payload gives the name, date of
+birth and complaint in that order. A rejected request returns `ERROR` followed
+by an explanation.
 
 | Route | Request | Successful response |
 | --- | --- | --- |
@@ -93,23 +112,25 @@ birth date, and condition. Commands are case-sensitive.
 | Triage to ER | `DONE` | `OK` |
 | Ambulance to ER | `AMBULANCE` plus payload | `ACCEPTED` and visit ID, or `DUPLICATE` |
 
-A rejected request receives `ERROR` and a short explanation. The clock uses
-monotonic elapsed time for durations and wall-clock timestamps for the event log.
-Journey totals run from registration to outcome. Mean journey times use completed
-visits, and the limbo total sums waiting time across both wings.
+The event log records wall-clock timestamps so each transition can be placed
+in order, while durations use a monotonic clock. Journey time runs from
+registration to outcome, and the mean for each wing includes completed visits.
+The limbo total adds up the waiting time of individual patients across both
+wings, including periods when several patients were waiting at once.
 
 ## Limitations and reflection
 
-The simulation uses one Reception session and one Triage session per run. Visit
-history and logs stay in memory until ER prints its final report. A process
-failure during intake can end the run early. Simulated durations and eligible
-outcomes vary between runs. Redirected dashboard output contains successive
-snapshots for inspecting transitions after a run.
+Each run supports one Reception session and one Triage session. If the intake
+connection breaks before the session ends, the run can end early. Visit history
+and event logs stay in memory until ER reports the results, so redirect the ER
+output to a file if you want to inspect the snapshots and final report after
+the terminal closes. Treatment durations and outcomes that use random draws
+can vary between runs of the same demo.
 
-The most important synchronization choice is to handle cubicle release and
-reassignment together. Splitting those operations would give a new arrival a
-chance to take a space while someone was already waiting. Keeping the three
-nurses outside that lock during their timers allows assessments to overlap.
-The event log makes both choices visible because it shows the order of
-assessments, admissions, and completions even when transitions happen between
-dashboard refreshes.
+The part of the design worth looking at during the demo is what happens when
+a cubicle becomes free. If releasing it and taking the next patient from the
+queue were separate operations, a new ambulance arrival could take the space
+ahead of a patient who had already been waiting. Keeping both operations under
+the same lock makes the ordering explicit in the code. The transition log is
+easier to check than the dashboard for this case because a completion and the
+next admission can both happen between two dashboard refreshes.
