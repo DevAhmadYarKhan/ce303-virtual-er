@@ -35,18 +35,23 @@ The dashboard shows both the time in the current stage and the total time
 since registration. One real second represents one simulated minute, so
 allow several minutes for the last patients to finish.
 
-Once Reception starts reporting accepted visits, use a fourth terminal to send
-the ambulance arrivals below. The first three commands register new patients,
-who can take a free cubicle while walk-in patients are still in triage. The
-last command uses the name and birth date of the first patient in the demo
-file, so it should return `DUPLICATE` if you run it while that visit is active,
-even though the complaint is different.
+Once Reception has accepted Avery Example, send the two fever patients and
+try the duplicate booking in a fourth terminal. Avery's second booking uses
+the same name and birth date, so it returns `DUPLICATE` while the first visit
+is active. Reception loads the entire CSV before sending registrations.
 
 ```sh
-java -cp out Ambulance "Blake Road" 1992-01-01 "Head Injury"
 java -cp out Ambulance "Jules Road" 1992-01-02 "Fever"
 java -cp out Ambulance "Kerry Road" 1992-01-03 "Fever"
 java -cp out Ambulance "Avery Example" 1990-01-01 "Fever"
+```
+
+When a walk-in patient is visibly waiting in Majors limbo, send Blake and
+note both visit IDs. In the final transition log, check that the older
+waiting patient begins investigation before Blake.
+
+```sh
+java -cp out Ambulance "Blake Road" 1992-01-01 "Head Injury"
 ```
 
 To enter patients by hand, start a fresh ER and Triage and run
@@ -68,6 +73,15 @@ hand over. Ambulances can still arrive while ER finishes the remaining visits.
 Once the last visit has an outcome, ER prints the final dashboard, followed
 by the transition log and a summary of patient counts, mean journey times
 and time spent in limbo.
+
+To see both sides of shutdown, use the head injury example on its own.
+After EOF, wait for Triage to exit while John is still under investigation.
+Run the command below and look for `ACCEPTED`. Repeat it after ER returns
+to the shell and look for the connection error.
+
+```sh
+java -cp out Ambulance "Jules Road" 1992-01-02 "Fever"
+```
 
 ## Architecture
 
