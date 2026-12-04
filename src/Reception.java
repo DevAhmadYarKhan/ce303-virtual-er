@@ -10,7 +10,7 @@ import java.util.List;
 public final class Reception {
     public static void main(String[] args) {
         if (args.length > 1) {
-            System.err.println("Usage: java Reception [patient-file]");
+            System.err.println("Too many arguments. Enter at most one patient filename.");
             System.exit(2);
         }
 
